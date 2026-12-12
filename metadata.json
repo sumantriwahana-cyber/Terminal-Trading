@@ -1,0 +1,8 @@
+{
+  "name": "QUANTUM AI Trading Terminal",
+  "description": "Multi-market Forex, Metals (XAUUSD), Crypto, Commodities & Indices trading terminal with TradingView Lightweight Charts, live WebSocket feeds, Technical Indicators, MTF Analysis, AI Hybrid Market Intelligence, Market Scanner, Risk Management, and Demo Trading.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
