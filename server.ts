@@ -33,11 +33,17 @@ import {
   getCachedQuotes,
   getCachedScannerResults,
   getProviderStatuses,
+  injectExternalQuotes,
   refreshWatchlistQuotes,
   resolveSymbolSpec,
   runMarketScannerBatch,
   updateQuoteFromTick,
 } from './server/marketEngine.ts';
+import {
+  runCanadeskYahooFinance,
+  testApifyConnection,
+} from './server/providers/apifyAdapter.ts';
+import { testYahooConnection } from './server/providers/yahooAdapter.ts';
 import { generateAiMarketExplanation } from './server/aiEngine.ts';
 import {
   dispatchNotification,
@@ -481,6 +487,7 @@ async function startServer() {
       if (id === 'alphavantage') saveVaultSecrets({ alphavantageApiKey: apiKey });
       if (id === 'finnhub') saveVaultSecrets({ finnhubApiKey: apiKey });
       if (id === 'oanda') saveVaultSecrets({ oandaApiKey: apiKey });
+      if (id === 'apify') saveVaultSecrets({ apifyToken: apiKey });
     }
     if (typeof apiSecret === 'string' && id === 'oanda') {
       saveVaultSecrets({ oandaAccountId: apiSecret });
@@ -495,9 +502,56 @@ async function startServer() {
     const result =
       id === 'binance'
         ? await testBinanceConnection()
-        : await testExternalProvider(id as Exclude<ProviderId, 'binance'>);
+        : id === 'yahoo'
+          ? await testYahooConnection()
+          : id === 'apify'
+            ? await testApifyConnection()
+            : await testExternalProvider(id as Exclude<ProviderId, 'binance' | 'yahoo'>);
     persistState();
     res.json({ ...result, providers: getProviderStatuses() });
+  });
+
+  app.post('/api/providers/apify/yahoo-finance', async (req, res) => {
+    try {
+      const { tickers, period, interval, process: proc } = req.body as {
+        tickers?: string[];
+        period?: string;
+        interval?: string;
+        process?: 'gh' | 'gd' | 'gt' | 'gs' | 'gf';
+      };
+      const cleanTickers = Array.isArray(tickers) ? tickers : ['MSFT', 'AMZN'];
+      const result = await runCanadeskYahooFinance({
+        process: proc || 'gh',
+        tickers: cleanTickers,
+        period: period || '1y',
+        interval: interval || '1d',
+      });
+
+      const st = getState();
+      for (const sym of result.tickersRequested) {
+        if (!st.watchlist.includes(sym)) {
+          st.watchlist.unshift(sym);
+        }
+      }
+      injectExternalQuotes(Object.values(result.quotesByTicker));
+      persistState();
+      broadcast({ type: 'QUOTES_BATCH', quotes: getCachedQuotes() });
+
+      res.json({
+        ...result,
+        providers: getProviderStatuses(),
+        watchlist: st.watchlist,
+        quotes: getCachedQuotes(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Apify actor run failed';
+      res.status(msg === 'NOT_CONFIGURED' ? 400 : 500).json({
+        error:
+          msg === 'NOT_CONFIGURED'
+            ? 'APIFY_TOKEN is not configured. Add your token in Providers or Settings > Secrets (from console.apify.com/settings/integrations).'
+            : msg,
+      });
+    }
   });
 
   app.post('/api/providers/routing', (req, res) => {

@@ -1,10 +1,23 @@
 import React, { useState } from 'react';
-import { BellRing, CheckCircle2, KeyRound, Send, Server, ShieldCheck } from 'lucide-react';
+import {
+  BellRing,
+  CheckCircle2,
+  ExternalLink,
+  KeyRound,
+  Play,
+  RefreshCw,
+  Send,
+  Server,
+  ShieldCheck,
+  TrendingUp,
+} from 'lucide-react';
 import type {
   MarketCategory,
+  MarketQuote,
   ProviderId,
   ProviderRoutingConfig,
   ProviderStatusInfo,
+  Timeframe,
 } from '../types/trading.ts';
 
 interface NotificationSummary {
@@ -32,6 +45,29 @@ interface NotificationSummary {
   }>;
 }
 
+interface ApifyTickerSummary {
+  ticker: string;
+  barsCount: number;
+  startDate: string | null;
+  endDate: string | null;
+  latestClose: number | null;
+  periodChangePct: number | null;
+  periodHigh: number | null;
+  periodLow: number | null;
+  avgVolume: number | null;
+}
+
+interface ApifyRunResponse {
+  runAt: number;
+  latencyMs: number;
+  tickersRequested: string[];
+  totalItems: number;
+  summaries: ApifyTickerSummary[];
+  providers?: ProviderStatusInfo[];
+  watchlist?: string[];
+  quotes?: MarketQuote[];
+}
+
 interface ProvidersAndAlertsViewProps {
   providers: ProviderStatusInfo[];
   routing: ProviderRoutingConfig;
@@ -41,9 +77,11 @@ interface ProvidersAndAlertsViewProps {
   onUpdateRouting: (routing: ProviderRoutingConfig) => Promise<void>;
   onUpdateNotifications: (payload: Record<string, unknown>) => Promise<void>;
   onTestNotification: (channel: 'TELEGRAM' | 'DISCORD') => Promise<void>;
+  onApifySyncSuccess?: (payload: ApifyRunResponse) => void;
+  onOpenSymbolChart?: (symbol: string, timeframe?: Timeframe) => void;
 }
 
-const CATEGORIES: MarketCategory[] = ['METALS', 'FOREX', 'CRYPTO', 'INDICES', 'ENERGY'];
+const CATEGORIES: MarketCategory[] = ['METALS', 'FOREX', 'CRYPTO', 'INDICES', 'ENERGY', 'STOCKS'];
 
 export const ProvidersAndAlertsView: React.FC<ProvidersAndAlertsViewProps> = ({
   providers,
@@ -54,15 +92,62 @@ export const ProvidersAndAlertsView: React.FC<ProvidersAndAlertsViewProps> = ({
   onUpdateRouting,
   onUpdateNotifications,
   onTestNotification,
+  onApifySyncSuccess,
+  onOpenSymbolChart,
 }) => {
   const [keyDrafts, setKeyDrafts] = useState<Record<string, { apiKey: string; apiSecret: string }>>({});
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
 
+  const [apifyTickers, setApifyTickers] = useState('MSFT, AMZN');
+  const [apifyPeriod, setApifyPeriod] = useState('1y');
+  const [apifyInterval, setApifyInterval] = useState('1d');
+  const [apifyProcess, setApifyProcess] = useState<'gh' | 'gd' | 'gt'>('gh');
+  const [apifyRunning, setApifyRunning] = useState(false);
+  const [apifyError, setApifyError] = useState<string | null>(null);
+  const [apifyResult, setApifyResult] = useState<ApifyRunResponse | null>(null);
+
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
   const [discordUrl, setDiscordUrl] = useState('');
   const [notifMsg, setNotifMsg] = useState<string | null>(null);
+
+  const handleRunApifyActor = async () => {
+    const tickers = apifyTickers
+      .split(/[\s,]+/)
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    if (tickers.length === 0) {
+      setApifyError('Enter at least one ticker symbol (e.g. MSFT, AMZN).');
+      return;
+    }
+    setApifyRunning(true);
+    setApifyError(null);
+    try {
+      const res = await fetch('/api/providers/apify/yahoo-finance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          process: apifyProcess,
+          tickers,
+          period: apifyPeriod,
+          interval: apifyInterval,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setApifyError(String(data.error || 'Apify Actor run failed'));
+        return;
+      }
+      const typed = data as ApifyRunResponse;
+      setApifyResult(typed);
+      onApifySyncSuccess?.(typed);
+    } catch (err) {
+      setApifyError(err instanceof Error ? err.message : 'Network error calling Apify endpoint');
+    } finally {
+      setApifyRunning(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -98,7 +183,7 @@ export const ProvidersAndAlertsView: React.FC<ProvidersAndAlertsViewProps> = ({
           <h2 className="text-xs font-semibold text-slate-900 dark:text-white mb-3">
             Category Provider Priority (Single-Source Candle Integrity)
           </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 text-xs">
             {CATEGORIES.map((cat) => (
               <div key={cat} className="space-y-2 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800">
                 <div className="font-mono font-semibold text-slate-900 dark:text-white">{cat}</div>
@@ -284,6 +369,179 @@ export const ProvidersAndAlertsView: React.FC<ProvidersAndAlertsViewProps> = ({
             );
           })}
         </div>
+      </div>
+
+      {/* Section 1.5: Apify Yahoo Finance Actor Runner */}
+      <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0B0F17] space-y-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-sky-500" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Apify Yahoo Finance Runner (canadesk/yahoo-finance)
+              </h2>
+            </div>
+            <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+              Fetches historical equity OHLCV bars via Apify and syncs quotes into your watchlist and chart engine.
+            </p>
+          </div>
+          <a
+            href="https://console.apify.com/settings/integrations"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-[11px] text-sky-500 hover:underline"
+          >
+            <span>Get APIFY_TOKEN</span>
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+          <label className="block space-y-1 lg:col-span-2">
+            <span className="text-[11px] text-slate-500">Tickers (comma-separated)</span>
+            <input
+              type="text"
+              value={apifyTickers}
+              onChange={(e) => setApifyTickers(e.target.value)}
+              placeholder="MSFT, AMZN"
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono text-slate-900 dark:text-white"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] text-slate-500">Period</span>
+            <select
+              value={apifyPeriod}
+              onChange={(e) => setApifyPeriod(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+            >
+              <option value="1mo">1 Month (1mo)</option>
+              <option value="3mo">3 Months (3mo)</option>
+              <option value="6mo">6 Months (6mo)</option>
+              <option value="1y">1 Year (1y)</option>
+              <option value="2y">2 Years (2y)</option>
+              <option value="5y">5 Years (5y)</option>
+              <option value="max">Max History</option>
+            </select>
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] text-slate-500">Interval / Process</span>
+            <div className="flex gap-1.5">
+              <select
+                value={apifyInterval}
+                onChange={(e) => setApifyInterval(e.target.value)}
+                className="flex-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+              >
+                <option value="1d">1d</option>
+                <option value="1wk">1wk</option>
+                <option value="1mo">1mo</option>
+                <option value="1h">1h</option>
+                <option value="15m">15m</option>
+              </select>
+              <select
+                value={apifyProcess}
+                onChange={(e) => setApifyProcess(e.target.value as 'gh' | 'gd' | 'gt')}
+                className="flex-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+              >
+                <option value="gh">gh (History)</option>
+                <option value="gd">gd (Dividends)</option>
+                <option value="gt">gt (Splits)</option>
+              </select>
+            </div>
+          </label>
+          <button
+            onClick={() => void handleRunApifyActor()}
+            disabled={apifyRunning}
+            className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white font-medium transition-colors"
+          >
+            {apifyRunning ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Play className="w-3.5 h-3.5" />
+            )}
+            <span>{apifyRunning ? 'Running Actor...' : 'Run Actor & Sync'}</span>
+          </button>
+        </div>
+
+        {apifyError && (
+          <div className="p-3 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-500 text-xs">
+            {apifyError}
+          </div>
+        )}
+
+        {apifyResult && (
+          <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800/70">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                Dataset synced: {apifyResult.totalItems} raw items · {apifyResult.latencyMs} ms
+              </span>
+              <span>Click any ticker below to open its candlestick chart</span>
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-slate-100 dark:border-slate-800/80">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
+                    <th className="px-3 py-2 font-medium">Ticker</th>
+                    <th className="px-3 py-2 font-medium text-right">Bars</th>
+                    <th className="px-3 py-2 font-medium">Date Range</th>
+                    <th className="px-3 py-2 font-medium text-right">Latest Close</th>
+                    <th className="px-3 py-2 font-medium text-right">Period Chg %</th>
+                    <th className="px-3 py-2 font-medium text-right">High / Low</th>
+                    <th className="px-3 py-2 font-medium text-right">Avg Volume</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-mono tabular-nums">
+                  {apifyResult.summaries.map((s) => (
+                    <tr
+                      key={s.ticker}
+                      onClick={() => {
+                        const tf: Timeframe =
+                          apifyInterval === '15m'
+                            ? 'M15'
+                            : apifyInterval === '1h'
+                              ? 'H1'
+                              : apifyInterval === '1wk'
+                                ? 'W1'
+                                : apifyInterval === '1mo'
+                                  ? 'MN1'
+                                  : 'D1';
+                        onOpenSymbolChart?.(s.ticker, tf);
+                      }}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
+                    >
+                      <td className="px-3 py-2 font-semibold text-sky-500">{s.ticker}</td>
+                      <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">
+                        {s.barsCount}
+                      </td>
+                      <td className="px-3 py-2 text-slate-600 dark:text-slate-400">
+                        {s.startDate && s.endDate ? `${s.startDate} → ${s.endDate}` : '--'}
+                      </td>
+                      <td className="px-3 py-2 text-right font-semibold text-slate-900 dark:text-white">
+                        {s.latestClose !== null ? `$${s.latestClose.toFixed(2)}` : '--'}
+                      </td>
+                      <td
+                        className={`px-3 py-2 text-right ${
+                          (s.periodChangePct ?? 0) >= 0 ? 'text-emerald-500' : 'text-rose-500'
+                        }`}
+                      >
+                        {s.periodChangePct !== null
+                          ? `${s.periodChangePct >= 0 ? '+' : ''}${s.periodChangePct.toFixed(2)}%`
+                          : '--'}
+                      </td>
+                      <td className="px-3 py-2 text-right text-slate-700 dark:text-slate-300">
+                        {s.periodHigh !== null && s.periodLow !== null
+                          ? `${s.periodHigh.toFixed(2)} / ${s.periodLow.toFixed(2)}`
+                          : '--'}
+                      </td>
+                      <td className="px-3 py-2 text-right text-slate-600 dark:text-slate-400">
+                        {s.avgVolume !== null ? s.avgVolume.toLocaleString() : '--'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Section 2: Telegram & Discord Signal Notification Dispatch */}

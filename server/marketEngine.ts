@@ -24,6 +24,14 @@ import {
   fetchTwelveDataQuote,
   getProviderCredential,
 } from './providers/externalAdapters.ts';
+import {
+  fetchApifyYahooCandles,
+  getApifyCredential,
+} from './providers/apifyAdapter.ts';
+import {
+  fetchYahooCandles,
+  fetchYahooQuote,
+} from './providers/yahooAdapter.ts';
 import { normalizeAndValidateCandles } from './providers/qualityNormalizer.ts';
 
 const liveQuotes = new Map<string, MarketQuote>();
@@ -42,6 +50,7 @@ export function getProviderStatuses(): ProviderStatusInfo[] {
   const avCred = getProviderCredential('alphavantage');
   const fhCred = getProviderCredential('finnhub');
   const oaCred = getProviderCredential('oanda');
+  const apCred = getApifyCredential();
 
   const build = (
     id: ProviderId,
@@ -104,6 +113,18 @@ export function getProviderStatuses(): ProviderStatusInfo[] {
       Object.keys(BINANCE_TIMEFRAME_MAP) as Timeframe[]
     ),
     build(
+      'yahoo',
+      'Yahoo Finance (Public Chart API)',
+      'https://finance.yahoo.com/',
+      false,
+      false,
+      { key: null, source: 'public' },
+      60,
+      10000,
+      ['METALS', 'FOREX', 'CRYPTO', 'INDICES', 'ENERGY', 'STOCKS'],
+      ['M1', 'M2', 'M3', 'M5', 'M10', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H8', 'D1', 'W1', 'MN1']
+    ),
+    build(
       'twelvedata',
       'Twelve Data',
       'https://twelvedata.com/',
@@ -151,13 +172,26 @@ export function getProviderStatuses(): ProviderStatusInfo[] {
       ['METALS', 'FOREX', 'INDICES', 'ENERGY'],
       ['M1', 'M2', 'M5', 'M10', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H8', 'D1', 'W1', 'MN1']
     ),
+    build(
+      'apify',
+      'Apify (Yahoo Finance)',
+      'https://apify.com/canadesk/yahoo-finance',
+      true,
+      false,
+      apCred,
+      30,
+      1000,
+      ['STOCKS', 'INDICES', 'METALS', 'FOREX', 'CRYPTO', 'ENERGY'],
+      ['M1', 'M2', 'M5', 'M15', 'M30', 'H1', 'D1', 'W1', 'MN1']
+    ),
   ];
 }
 
 function isProviderConfigured(provider: ProviderId): boolean {
   const rec = getState().providerRecords[provider];
-  if (!rec.enabled) return false;
-  if (provider === 'binance') return true;
+  if (!rec || !rec.enabled) return false;
+  if (provider === 'binance' || provider === 'yahoo') return true;
+  if (provider === 'apify') return Boolean(getApifyCredential().key);
   return Boolean(getProviderCredential(provider).key);
 }
 
@@ -170,6 +204,8 @@ function getCandidateProviders(spec: SymbolSpec): ProviderId[] {
   if (spec.providers.binance) allPossible.push('binance');
   if (spec.providers.twelvedata) allPossible.push('twelvedata');
   if (spec.providers.oanda) allPossible.push('oanda');
+  if (spec.providers.yahoo) allPossible.push('yahoo');
+  if (spec.providers.apify) allPossible.push('apify');
   if (spec.providers.alphavantage) allPossible.push('alphavantage');
   if (spec.providers.finnhub) allPossible.push('finnhub');
 
@@ -300,6 +336,38 @@ export async function fetchCandlesForSymbol(
           quality: norm.quality,
         };
       }
+      if (provider === 'yahoo') {
+        const res = await fetchYahooCandles(spec, timeframe, limit);
+        const norm = normalizeAndValidateCandles(res.candles, timeframe);
+        return {
+          symbol: spec.id,
+          timeframe,
+          provider: 'yahoo',
+          sourceSymbol: res.sourceSymbol,
+          candles: norm.candles,
+          dataStatus: res.dataStatus,
+          latencyMs: res.latencyMs,
+          sourceTimestamp: norm.candles.length > 0 ? norm.candles[norm.candles.length - 1].time * 1000 : now,
+          receiveTimestamp: Date.now(),
+          quality: norm.quality,
+        };
+      }
+      if (provider === 'apify') {
+        const res = await fetchApifyYahooCandles(spec, timeframe);
+        const norm = normalizeAndValidateCandles(res.candles, timeframe);
+        return {
+          symbol: spec.id,
+          timeframe,
+          provider: 'apify',
+          sourceSymbol: res.sourceSymbol,
+          candles: norm.candles,
+          dataStatus: 'DELAYED',
+          latencyMs: res.latencyMs,
+          sourceTimestamp: norm.candles.length > 0 ? norm.candles[norm.candles.length - 1].time * 1000 : now,
+          receiveTimestamp: Date.now(),
+          quality: norm.quality,
+        };
+      }
     } catch (err) {
       lastError = `${provider}: ${err instanceof Error ? err.message : 'failed'}`;
       recordProviderUsage(provider, null, 'DEGRADED', lastError);
@@ -376,9 +444,12 @@ export async function refreshWatchlistQuotes(): Promise<MarketQuote[]> {
     }
   }
 
-  // For non-Binance symbols (Metals, Forex, Indices, Energy), check configured provider
-  for (const spec of specs) {
-    if (spec.providers.binance && isProviderConfigured('binance')) continue;
+  // For non-Binance symbols (Metals, Forex, Indices, Energy, Stocks), refresh in concurrent batches
+  const nonBinanceSpecs = specs.filter(
+    (s) => !(s.providers.binance && isProviderConfigured('binance'))
+  );
+
+  const refreshSingleSpec = async (spec: SymbolSpec) => {
     const candidates = getCandidateProviders(spec).filter(isProviderConfigured);
     if (candidates.length === 0) {
       liveQuotes.set(spec.id, {
@@ -399,23 +470,43 @@ export async function refreshWatchlistQuotes(): Promise<MarketQuote[]> {
         latencyMs: null,
         dataStatus: 'NOT_CONFIGURED',
       });
-      continue;
+      return;
     }
 
     const existing = liveQuotes.get(spec.id);
-    // Respect external provider rate limits: refresh non-crypto quotes at most every 45s unless uninitialized
-    if (existing && existing.dataStatus === 'LIVE' && Date.now() - existing.receiveTimestamp < 45_000) {
-      continue;
+    // Respect external provider rate limits: refresh non-crypto quotes at most every 30s unless uninitialized
+    if (
+      existing &&
+      existing.price !== null &&
+      existing.dataStatus !== 'NOT_CONFIGURED' &&
+      Date.now() - existing.receiveTimestamp < 30_000
+    ) {
+      return;
     }
 
-    if (candidates.includes('twelvedata')) {
+    if (candidates[0] === 'twelvedata') {
       try {
         const q = await fetchTwelveDataQuote(spec);
         liveQuotes.set(spec.id, q);
-        continue;
+        return;
       } catch {
-        // fallback to candle close if available
+        // fall through to next candidate
       }
+    }
+
+    if (candidates[0] === 'yahoo' || (candidates.includes('yahoo') && candidates[0] !== 'apify')) {
+      try {
+        const q = await fetchYahooQuote(spec);
+        liveQuotes.set(spec.id, q);
+        return;
+      } catch {
+        // fall through to candle close fallback
+      }
+    }
+
+    // Only auto-refresh fast REST quote providers; Apify actor runs on-demand or chart open
+    if (candidates[0] === 'apify') {
+      return;
     }
 
     try {
@@ -448,9 +539,19 @@ export async function refreshWatchlistQuotes(): Promise<MarketQuote[]> {
     } catch {
       // keep existing or mark disconnected
     }
+  };
+
+  for (let i = 0; i < nonBinanceSpecs.length; i += 5) {
+    await Promise.all(nonBinanceSpecs.slice(i, i + 5).map(refreshSingleSpec));
   }
 
   return st.watchlist.map((id) => liveQuotes.get(id)).filter((q): q is MarketQuote => Boolean(q));
+}
+
+export function injectExternalQuotes(quotes: MarketQuote[]): void {
+  for (const q of quotes) {
+    liveQuotes.set(q.symbol, q);
+  }
 }
 
 export function getCachedQuotes(): MarketQuote[] {
@@ -483,7 +584,7 @@ export async function runMarketScannerBatch(): Promise<ScannerMatch[]> {
   const st = getState();
   const results: ScannerMatch[] = [];
 
-  for (const symId of st.watchlist) {
+  const scanOne = async (symId: string): Promise<ScannerMatch> => {
     const spec = resolveSymbolSpec(symId);
     const quote = liveQuotes.get(symId);
     const configured = getCandidateProviders(spec).filter(isProviderConfigured);
@@ -504,11 +605,9 @@ export async function runMarketScannerBatch(): Promise<ScannerMatch[]> {
         updatedAt: Date.now(),
       };
       latestScanner.set(spec.id, m);
-      results.push(m);
-      continue;
+      return m;
     }
 
-    // Only scan symbols with fast/generous providers automatically, or cached candles
     const feed = await fetchCandlesForSymbol(spec.id, 'H1', 120);
     const match = evaluateScannerSignals(
       spec,
@@ -518,7 +617,12 @@ export async function runMarketScannerBatch(): Promise<ScannerMatch[]> {
       quote?.changePercent24h ?? null
     );
     latestScanner.set(spec.id, match);
-    results.push(match);
+    return match;
+  };
+
+  for (let i = 0; i < st.watchlist.length; i += 4) {
+    const chunk = await Promise.all(st.watchlist.slice(i, i + 4).map(scanOne));
+    results.push(...chunk);
   }
   return results;
 }

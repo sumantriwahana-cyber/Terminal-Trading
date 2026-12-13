@@ -232,6 +232,19 @@ export const QuantumChart: React.FC<QuantumChartProps> = ({
     return candles;
   }, [candles, chartType]);
 
+  const displayedCandlesRef = useRef(displayedCandles);
+  displayedCandlesRef.current = displayedCandles;
+
+  const hasSvgDrawings = useMemo(
+    () => drawings.some((d) => d.symbol === symbolSpec.id && d.type !== 'hline' && Boolean(d.p2)),
+    [drawings, symbolSpec.id]
+  );
+  const hasSvgDrawingsRef = useRef(hasSvgDrawings);
+  hasSvgDrawingsRef.current = hasSvgDrawings;
+
+  const hoverTimeRef = useRef<string | null>(null);
+  const hasCandles = displayedCandles.length > 0;
+
   // Create & configure Lightweight Charts instance
   useEffect(() => {
     const el = containerRef.current;
@@ -267,12 +280,22 @@ export const QuantumChart: React.FC<QuantumChartProps> = ({
 
     chartRef.current = chart;
 
-    const triggerOverlaySync = () => setOverlayTick((n) => n + 1);
+    let rafId: number | null = null;
+    const triggerOverlaySync = () => {
+      if (!hasSvgDrawingsRef.current || rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        setOverlayTick((n) => n + 1);
+      });
+    };
     chart.timeScale().subscribeVisibleLogicalRangeChange(triggerOverlaySync);
 
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || !mainSeriesRef.current) {
-        setHoverInfo(null);
+        if (hoverTimeRef.current !== null) {
+          hoverTimeRef.current = null;
+          setHoverInfo(null);
+        }
         return;
       }
       const d = param.seriesData.get(mainSeriesRef.current) as
@@ -280,8 +303,9 @@ export const QuantumChart: React.FC<QuantumChartProps> = ({
         | undefined;
       if (!d) return;
       const tNum = Number(param.time);
-      const matched = displayedCandles.find((c) => c.time === tNum);
+      const matched = displayedCandlesRef.current.find((c) => c.time === tNum);
       const dt = new Date(tNum * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+      hoverTimeRef.current = dt;
       if (d.open !== undefined && d.close !== undefined) {
         setHoverInfo({
           open: d.open,
@@ -304,6 +328,7 @@ export const QuantumChart: React.FC<QuantumChartProps> = ({
     });
 
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(triggerOverlaySync);
       chart.remove();
       chartRef.current = null;
@@ -311,7 +336,6 @@ export const QuantumChart: React.FC<QuantumChartProps> = ({
       indicatorSeriesRef.current = [];
       priceLinesRef.current = [];
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [darkMode, timeframe]);
 
   // Rebuild series when chartType, indicators config, or symbol changes
@@ -584,8 +608,18 @@ export const QuantumChart: React.FC<QuantumChartProps> = ({
     }
 
     chart.timeScale().fitContent();
-    setOverlayTick((n) => n + 1);
-  }, [symbolSpec.id, symbolSpec.digits, chartType, indicators, displayedCandles.length > 0, alerts, drawings, tradeLevels]);
+
+    let rafId: number | null = null;
+    if (hasSvgDrawingsRef.current) {
+      rafId = window.requestAnimationFrame(() => {
+        setOverlayTick((n) => n + 1);
+      });
+    }
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbolSpec.id, symbolSpec.digits, chartType, indicators, hasCandles, alerts, drawings, tradeLevels, darkMode, timeframe]);
 
   // Incremental candle updates without reloading chart
   useEffect(() => {
@@ -604,7 +638,6 @@ export const QuantumChart: React.FC<QuantumChartProps> = ({
           close: last.close,
         });
       }
-      setOverlayTick((n) => n + 1);
     } catch {
       // Fallback full data set if timeframe rolled or history replaced
       if (chartType === 'line' || chartType === 'area' || chartType === 'baseline') {
@@ -621,6 +654,16 @@ export const QuantumChart: React.FC<QuantumChartProps> = ({
         );
       }
     }
+
+    let rafId: number | null = null;
+    if (hasSvgDrawingsRef.current) {
+      rafId = window.requestAnimationFrame(() => {
+        setOverlayTick((n) => n + 1);
+      });
+    }
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [displayedCandles, chartType]);
 
   const handleSvgDrawClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -978,7 +1021,7 @@ export const QuantumChart: React.FC<QuantumChartProps> = ({
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                 {errorMsg ||
-                  `Live market data for ${symbolSpec.id} (${symbolSpec.category}) requires an active API key in Provider Manager (Twelve Data, Alpha Vantage, Finnhub, or OANDA). Simulated prices are disabled.`}
+                  `Live market data for ${symbolSpec.id} (${symbolSpec.category}) uses Yahoo Finance public charts or configured provider keys (Twelve Data, Alpha Vantage, Finnhub, OANDA). Simulated prices are disabled.`}
               </p>
               {onOpenProviders && (
                 <button

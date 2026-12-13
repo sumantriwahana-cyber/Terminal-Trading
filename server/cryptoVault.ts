@@ -11,6 +11,7 @@ export interface VaultSecrets {
   finnhubApiKey?: string;
   oandaApiKey?: string;
   oandaAccountId?: string;
+  apifyToken?: string;
   telegramBotToken?: string;
   telegramChatId?: string;
   discordWebhookUrl?: string;

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CORE_SYMBOLS, createDynamicCryptoSpec } from '../data/symbols.ts';
 import type {
   CandleBar,
+  ChartDrawing,
   ChartType,
   DataStatus,
   PriceAlert,
@@ -9,6 +10,9 @@ import type {
   Timeframe,
 } from '../types/trading.ts';
 import { DEFAULT_INDICATORS, QuantumChart } from './QuantumChart.tsx';
+
+const EMPTY_DRAWINGS: ChartDrawing[] = [];
+const NOOP = () => {};
 
 interface MultiChartSlot {
   id: string;
@@ -169,10 +173,10 @@ export const MultiChartView: React.FC<MultiChartViewProps> = ({
                 loading={slot.loading}
                 darkMode={darkMode}
                 indicators={DEFAULT_INDICATORS}
-                onIndicatorsChange={() => {}}
-                drawings={[]}
-                onSaveDrawing={() => {}}
-                onDeleteDrawing={() => {}}
+                onIndicatorsChange={NOOP}
+                drawings={EMPTY_DRAWINGS}
+                onSaveDrawing={NOOP}
+                onDeleteDrawing={NOOP}
                 alerts={alerts}
                 onOpenProviders={onOpenProviders}
                 compact

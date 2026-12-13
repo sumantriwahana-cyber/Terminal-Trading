@@ -121,7 +121,7 @@ export const WatchlistPanel: React.FC<WatchlistPanelProps> = ({
             type="text"
             value={search}
             onChange={(e) => void handleRemoteSearch(e.target.value)}
-            placeholder="Search or add pair (e.g. XAUUSD, AVAXUSDT)..."
+            placeholder="Search or add symbol (e.g. XAUUSD, MSFT, AVAXUSDT)..."
             className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-500"
           />
         </div>
@@ -160,6 +160,7 @@ export const WatchlistPanel: React.FC<WatchlistPanelProps> = ({
               { id: 'CRYPTO', label: 'Crypto' },
               { id: 'INDICES', label: 'Indices' },
               { id: 'ENERGY', label: 'Energy' },
+              { id: 'STOCKS', label: 'Stocks' },
             ] as const
           ).map((tab) => (
             <button

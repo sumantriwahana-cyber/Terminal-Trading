@@ -18,7 +18,7 @@ interface CacheEntry<T> {
 const cache = new Map<string, CacheEntry<unknown>>();
 
 export function getProviderCredential(
-  provider: Exclude<ProviderId, 'binance'>
+  provider: Exclude<ProviderId, 'binance' | 'yahoo'>
 ): { key: string | null; accountId?: string | null; source: 'env' | 'vault' | 'none' } {
   const vault = loadVaultSecrets();
   if (provider === 'twelvedata') {
@@ -43,6 +43,10 @@ export function getProviderCredential(
         source: process.env.OANDA_API_KEY ? 'env' : 'vault',
       };
     }
+  }
+  if (provider === 'apify') {
+    if (process.env.APIFY_TOKEN) return { key: process.env.APIFY_TOKEN, source: 'env' };
+    if (vault.apifyToken) return { key: vault.apifyToken, source: 'vault' };
   }
   return { key: null, source: 'none' };
 }
@@ -288,7 +292,9 @@ export async function fetchFinnhubCandles(
   const endpoint =
     spec.category === 'CRYPTO'
       ? 'https://finnhub.io/api/v1/crypto/candle'
-      : 'https://finnhub.io/api/v1/forex/candle';
+      : spec.category === 'STOCKS'
+        ? 'https://finnhub.io/api/v1/stock/candle'
+        : 'https://finnhub.io/api/v1/forex/candle';
 
   const url = `${endpoint}?symbol=${encodeURIComponent(fhSymbol)}&resolution=${resolution}&from=${from}&to=${to}&token=${encodeURIComponent(cred.key)}`;
   const { json, latencyMs } = await fetchJsonWithRetry(url);
@@ -369,7 +375,7 @@ export async function fetchOandaCandles(
 }
 
 export async function testExternalProvider(
-  provider: Exclude<ProviderId, 'binance'>
+  provider: Exclude<ProviderId, 'binance' | 'yahoo'>
 ): Promise<{ ok: boolean; latencyMs: number | null; message: string }> {
   const cred = getProviderCredential(provider);
   if (!cred.key) {

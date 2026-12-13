@@ -59,13 +59,15 @@ export default function App() {
       CRYPTO: 'binance',
       INDICES: 'twelvedata',
       ENERGY: 'twelvedata',
+      STOCKS: 'yahoo',
     },
     secondaryByCategory: {
-      METALS: 'oanda',
-      FOREX: 'alphavantage',
-      CRYPTO: 'twelvedata',
-      INDICES: 'finnhub',
-      ENERGY: 'alphavantage',
+      METALS: 'yahoo',
+      FOREX: 'yahoo',
+      CRYPTO: 'yahoo',
+      INDICES: 'yahoo',
+      ENERGY: 'yahoo',
+      STOCKS: 'apify',
     },
     autoFailover: true,
     manualSymbolOverride: {},
@@ -107,7 +109,7 @@ export default function App() {
   });
 
   // Active Chart State
-  const [activeSymbol, setActiveSymbol] = useState('BTCUSDT');
+  const [activeSymbol, setActiveSymbol] = useState('XAUUSD');
   const [timeframe, setTimeframe] = useState<Timeframe>('M15');
   const [chartType, setChartType] = useState<ChartType>('candlestick');
   const [indicators, setIndicators] = useState<IndicatorConfig[]>(DEFAULT_INDICATORS);
@@ -255,7 +257,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setTradeLevels(undefined);
+    setTradeLevels((curr) => (curr === undefined ? curr : undefined));
     void loadCandles(activeSymbol, timeframe);
     void loadMtf(activeSymbol);
   }, [activeSymbol, timeframe, loadCandles, loadMtf]);
@@ -292,6 +294,14 @@ export default function App() {
             setQuotes((prev) => {
               const idx = prev.findIndex((p) => p.symbol === q.symbol);
               if (idx === -1) return [...prev, q];
+              const curr = prev[idx];
+              if (
+                curr.price === q.price &&
+                curr.sourceTimestamp === q.sourceTimestamp &&
+                curr.dataStatus === q.dataStatus
+              ) {
+                return prev;
+              }
               const copy = [...prev];
               copy[idx] = q;
               return copy;
@@ -299,20 +309,31 @@ export default function App() {
 
             // Accumulate tick into the active candle if same symbol
             if (q.symbol === activeSymbolRef.current && q.price !== null) {
-              setChartMeta((prev) => ({
-                ...prev,
-                sourceTimestamp: q.sourceTimestamp ?? Date.now(),
-                dataStatus: q.dataStatus,
-              }));
+              const nextTs = q.sourceTimestamp ?? Date.now();
+              setChartMeta((prev) => {
+                if (prev.sourceTimestamp === nextTs && prev.dataStatus === q.dataStatus) {
+                  return prev;
+                }
+                return {
+                  ...prev,
+                  sourceTimestamp: nextTs,
+                  dataStatus: q.dataStatus,
+                };
+              });
               setCandles((prev) => {
                 if (prev.length === 0) return prev;
                 const last = prev[prev.length - 1];
                 const p = q.price!;
+                const nextHigh = Math.max(last.high, p);
+                const nextLow = Math.min(last.low, p);
+                if (last.close === p && last.high === nextHigh && last.low === nextLow) {
+                  return prev;
+                }
                 const updated: CandleBar = {
                   ...last,
                   close: p,
-                  high: Math.max(last.high, p),
-                  low: Math.min(last.low, p),
+                  high: nextHigh,
+                  low: nextLow,
                 };
                 return [...prev.slice(0, -1), updated];
               });
@@ -773,6 +794,19 @@ export default function App() {
                 setNotifications((prev) => ({ ...prev, logs: data.logs }));
               }
               showToast(`Dispatched ${channel} test message`);
+            }}
+            onApifySyncSuccess={(payload) => {
+              if (payload.watchlist) setWatchlist(payload.watchlist);
+              if (payload.quotes) setQuotes(payload.quotes);
+              if (payload.providers) setProviders(payload.providers);
+              showToast(
+                `Synced ${payload.tickersRequested.join(', ')} from Apify Yahoo Finance`
+              );
+            }}
+            onOpenSymbolChart={(sym, tf) => {
+              setActiveSymbol(sym);
+              if (tf) setTimeframe(tf);
+              setView('TERMINAL');
             }}
           />
         )}

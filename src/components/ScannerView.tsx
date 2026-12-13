@@ -89,6 +89,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onOpenChart }) => {
             <option value="CRYPTO">Crypto</option>
             <option value="INDICES">Indices</option>
             <option value="ENERGY">Energy</option>
+            <option value="STOCKS">Stocks</option>
           </select>
           <button
             onClick={() => void fetchScan(true)}

@@ -1,11 +1,13 @@
-export type MarketCategory = 'METALS' | 'FOREX' | 'CRYPTO' | 'INDICES' | 'ENERGY';
+export type MarketCategory = 'METALS' | 'FOREX' | 'CRYPTO' | 'INDICES' | 'ENERGY' | 'STOCKS';
 
 export type ProviderId =
   | 'binance'
+  | 'yahoo'
   | 'twelvedata'
   | 'alphavantage'
   | 'finnhub'
-  | 'oanda';
+  | 'oanda'
+  | 'apify';
 
 export type DataStatus =
   | 'LIVE'
@@ -59,10 +61,12 @@ export interface SymbolSpec {
   swapShort: number;
   providers: {
     binance?: string;
+    yahoo?: string;
     twelvedata?: string;
     alphavantage?: { from: string; to: string; fn?: string };
     finnhub?: string;
     oanda?: string;
+    apify?: string;
   };
 }
 
